@@ -7,6 +7,7 @@ import argparse
 from datetime import datetime, date, timedelta
 from db_client import DatabaseClient
 
+
 def load_config(config_path="config.yaml"):
     """Loads configuration file if available, otherwise returns default settings."""
     if os.path.exists(config_path):
@@ -23,93 +24,108 @@ def load_config(config_path="config.yaml"):
         "columns": []
     }
 
-def generate_batches_for_day(target_date, min_interval=8, max_interval=15, start_batch_no=1):
+
+def _simulate_column_value(col_def: dict, batch_no: int, timestamp_str: str):
+    """Generates a realistic mock value for any configured column definition."""
+    field = col_def["db_field"]
+    ctype = col_def.get("type", "float")
+
+    if field == "batch_no":
+        return int(batch_no)
+    if ctype == "datetime":
+        return timestamp_str
+    if "sim_min" in col_def and "sim_max" in col_def:
+        lo, hi = float(col_def["sim_min"]), float(col_def["sim_max"])
+        return int(random.uniform(lo, hi)) if ctype == "int" else round(random.uniform(lo, hi), 2)
+
+    preset_ranges = {
+        "empty_val_1": (0.0, 0.0),
+        "wst_bqt_h_1": (695.0, 706.0),
+        "qtz": (240.0, 280.0),
+        "wst_bqt_h_2": (0.0, 0.0),
+        "empty_val_2": (0.0, 0.0),
+        "an_coal": (0.0, 0.0),
+        "wst_bqt_h_3": (1390.0, 1415.0),
+        "wst_bqt_l": (645.0, 660.0),
+        "wst_fbl": (245.0, 260.0),
+    }
+
+    if field == "harfer_cok":
+        return round(random.choice([
+            random.uniform(280.0, 295.0),
+            random.uniform(280.0, 295.0),
+            random.uniform(280.0, 295.0),
+            random.uniform(130.0, 150.0),
+            random.uniform(400.0, 450.0),
+        ]), 2)
+    if field in preset_ranges:
+        lo, hi = preset_ranges[field]
+        return 0.00 if lo == hi else round(random.uniform(lo, hi), 2)
+    if ctype == "int":
+        return random.randint(10, 100)
+    if ctype == "string":
+        return f"BATCH_{batch_no}"
+    if "empty" in field.lower():
+        return 0.00
+    return round(random.uniform(100.0, 500.0), 2)
+
+
+def generate_batches_for_day(target_date, min_interval=8, max_interval=15, start_batch_no=1, config=None):
     """
-    Generates a full day's worth of batch data (00:00:00 to 23:59:59)
-    with realistic plant parameter values.
+    Generates a full day's worth of batch data (00:00:00 to 23:59:59) dynamically
+    matching the columns configured in `config['columns']`.
     """
+    active_cfg = config if config is not None else load_config()
+    db_helper = DatabaseClient(active_cfg)
+    schema_cols = db_helper.get_schema_columns()
+
     current_time = datetime.combine(target_date, datetime.min.time())
     end_time = datetime.combine(target_date, datetime.max.time())
-    
+
     batch_no = start_batch_no
     batches = []
-    
+
     while current_time < end_time:
         interval_minutes = random.randint(min_interval, max_interval)
         interval_seconds = random.randint(0, 59)
         current_time += timedelta(minutes=interval_minutes, seconds=interval_seconds)
-        
+
         if current_time >= end_time:
             break
-            
-        empty_val_1 = 0.00
-        wst_bqt_h_1 = round(random.uniform(695.0, 706.0), 2)
-        qtz = round(random.uniform(240.0, 280.0), 2)
-        wst_bqt_h_2 = 0.00
-        empty_val_2 = 0.00
-        an_coal = 0.00
-        wst_bqt_h_3 = round(random.uniform(1390.0, 1415.0), 2)
-        
-        # Harfer Coke occasionally spikes or drops, but usually around 290
-        harfer_cok = round(random.choice([
-            random.uniform(280.0, 295.0),
-            random.uniform(280.0, 295.0),
-            random.uniform(280.0, 295.0),
-            random.uniform(130.0, 150.0),  # occasionally low
-            random.uniform(400.0, 450.0)   # occasionally high
-        ]), 2)
-        
-        wst_bqt_l = round(random.uniform(645.0, 660.0), 2)
-        wst_fbl = round(random.uniform(245.0, 260.0), 2)
 
-        batches.append((
-            batch_no,
-            current_time.strftime("%Y-%m-%d %H:%M:%S"),
-            empty_val_1,
-            wst_bqt_h_1,
-            qtz,
-            wst_bqt_h_2,
-            empty_val_2,
-            an_coal,
-            wst_bqt_h_3,
-            harfer_cok,
-            wst_bqt_l,
-            wst_fbl
-        ))
+        ts_str = current_time.strftime("%Y-%m-%d %H:%M:%S")
+        row_tuple = tuple(
+            _simulate_column_value(col, batch_no, ts_str)
+            for col in schema_cols
+        )
+        batches.append(row_tuple)
         batch_no += 1
-        
+
     return batches
 
-def generate_single_batch(batch_no, timestamp=None):
-    """Generates a single batch dictionary for live streaming or insertion."""
+
+def generate_single_batch(batch_no, timestamp=None, config=None):
+    """Generates a single batch dictionary dynamically matching `config['columns']`."""
+    active_cfg = config if config is not None else load_config()
+    db_helper = DatabaseClient(active_cfg)
+    schema_cols = db_helper.get_schema_columns()
+
     if timestamp is None:
         timestamp = datetime.now()
-    if isinstance(timestamp, datetime):
-        timestamp_str = timestamp.strftime("%Y-%m-%d %H:%M:%S")
-    else:
-        timestamp_str = str(timestamp)
+    timestamp_str = timestamp.strftime("%Y-%m-%d %H:%M:%S") if isinstance(timestamp, datetime) else str(timestamp)
 
     return {
-        "batch_no": int(batch_no),
-        "batching_time": timestamp_str,
-        "empty_val_1": 0.00,
-        "wst_bqt_h_1": round(random.uniform(695.0, 706.0), 2),
-        "qtz": round(random.uniform(240.0, 280.0), 2),
-        "wst_bqt_h_2": 0.00,
-        "empty_val_2": 0.00,
-        "an_coal": 0.00,
-        "wst_bqt_h_3": round(random.uniform(1390.0, 1415.0), 2),
-        "harfer_cok": round(random.uniform(280.0, 295.0), 2),
-        "wst_bqt_l": round(random.uniform(645.0, 660.0), 2),
-        "wst_fbl": round(random.uniform(245.0, 260.0), 2)
+        col["db_field"]: _simulate_column_value(col, int(batch_no), timestamp_str)
+        for col in schema_cols
     }
 
-def setup_and_populate_db(config, target_engine="auto", days=7, specific_date=None, start_date=None, end_date=None, clear=False):
+
+def setup_and_populate_db(config, target_engine="auto", days=7, specific_date=None, start_date=None, end_date=None, clear=False, drop_removed=False):
     """
-    Creates tables and loads mock data into the configured or selected database.
+    Creates/synchronizes tables and loads mock data into the configured or selected database.
     """
     db = DatabaseClient(config)
-    
+
     if target_engine == "sqlite":
         db.use_sqlite = True
     elif target_engine == "sqlserver":
@@ -117,11 +133,12 @@ def setup_and_populate_db(config, target_engine="auto", days=7, specific_date=No
         db.fallback = False
 
     print(f"Connecting to database (Target mode: {target_engine})...")
-    
-    # 1. Initialize Tables
-    print("1. Initializing schema and tables...")
-    db.init_schema()
-    print("   ✓ Table 'batching_data' and index created/verified.")
+
+    # 1. Initialize & Synchronize Tables
+    print("1. Initializing schema and synchronizing configured columns...")
+    db.init_schema(drop_removed=drop_removed)
+    col_names = [c["db_field"] for c in db.get_schema_columns()]
+    print(f"   ✓ Table 'batching_data' synchronized ({len(col_names)} columns: {', '.join(col_names)}).")
 
     # 2. Clear data if requested
     if clear:
@@ -132,33 +149,31 @@ def setup_and_populate_db(config, target_engine="auto", days=7, specific_date=No
     # 3. Generate mock records
     print("3. Generating realistic plant batch data...")
     records = []
-    
+
     today = datetime.now().date()
-    
+
     if start_date and end_date:
         curr = start_date
         while curr <= end_date:
             print(f"   - Generating batches for {curr}...")
-            records.extend(generate_batches_for_day(curr))
+            records.extend(generate_batches_for_day(curr, config=config))
             curr += timedelta(days=1)
     else:
         for i in range(days):
             day = today - timedelta(days=i)
             print(f"   - Generating batches for past day: {day}...")
-            records.extend(generate_batches_for_day(day))
-            
-        # Target specific date (e.g. 2026-05-15) if requested or if not in range
+            records.extend(generate_batches_for_day(day, config=config))
+
         if specific_date:
             spec_dt = datetime.strptime(specific_date, "%Y-%m-%d").date() if isinstance(specific_date, str) else specific_date
             print(f"   - Generating batches for target date: {spec_dt}...")
-            records.extend(generate_batches_for_day(spec_dt))
+            records.extend(generate_batches_for_day(spec_dt, config=config))
         else:
-            # Always ensure historical benchmark date 2026-05-15 exists for test reports
             benchmark_date = datetime.strptime("2026-05-15", "%Y-%m-%d").date()
-            already_generated = any(datetime.strptime(r[1], "%Y-%m-%d %H:%M:%S").date() == benchmark_date for r in records)
+            already_generated = any(datetime.strptime(str(r[1]), "%Y-%m-%d %H:%M:%S").date() == benchmark_date for r in records)
             if not already_generated:
                 print(f"   - Generating benchmark data for {benchmark_date}...")
-                records.extend(generate_batches_for_day(benchmark_date))
+                records.extend(generate_batches_for_day(benchmark_date, config=config))
 
     # 4. Insert into DB
     print(f"4. Inserting {len(records)} mock batch records into database...")
@@ -176,10 +191,10 @@ def setup_and_populate_db(config, target_engine="auto", days=7, specific_date=No
 
     return db
 
+
 def stream_mock_data(config, interval_seconds=10, target_engine="auto"):
     """
     Streams continuous live mock data batches at the specified interval.
-    Useful for testing continuous OPC collectors, scheduled report triggers, and real-time dashboards.
     """
     db = DatabaseClient(config)
     if target_engine == "sqlite":
@@ -191,49 +206,43 @@ def stream_mock_data(config, interval_seconds=10, target_engine="auto"):
     db.init_schema()
     stats = db.get_stats()
     next_batch_no = (stats.get("max_batch") or 0) + 1
+    ts_col = db.get_timestamp_column()
 
     print(f"\n[Live Stream] Streaming mock batches every {interval_seconds} seconds into {stats.get('engine')}...")
     print("Press Ctrl+C to stop.\n")
 
     try:
         while True:
-            batch = generate_single_batch(next_batch_no)
+            batch = generate_single_batch(next_batch_no, config=config)
             db.insert_batching_data(batch)
-            print(f"[{batch['batching_time']}] Inserted Batch #{batch['batch_no']} | WST_BQT_H_1: {batch['wst_bqt_h_1']} | QTZ: {batch['qtz']} | HARFER_COK: {batch['harfer_cok']}")
+            preview_pairs = [
+                f"{k}: {v}"
+                for k, v in list(batch.items())[2:5]
+            ]
+            print(f"[{batch.get(ts_col)}] Inserted Batch #{batch.get('batch_no')} | " + " | ".join(preview_pairs))
             next_batch_no += 1
             time.sleep(interval_seconds)
     except KeyboardInterrupt:
         print("\n[Live Stream] Stopped live mock data streaming.")
 
+
 def main():
     parser = argparse.ArgumentParser(
-        description="Plant Database Schema Setup & Mock Data Processor",
+        description="Plant Database Schema Setup, Column Sync & Mock Data Processor",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
   # Initialize tables and load 7 days of mock data into SQLite
   python mock_db_setup.py --sqlite
 
-  # Initialize tables and load mock data into SQL Server (PlantDB)
-  python mock_db_setup.py --sqlserver
+  # Synchronize DB schema with config.yaml (and drop any removed columns)
+  python mock_db_setup.py --init-only --drop-removed
 
-  # Initialize tables only without loading data
-  python mock_db_setup.py --init-only
-
-  # Load mock data for a specific date (e.g. 2026-05-15)
-  python mock_db_setup.py --date 2026-05-15
-
-  # Clear existing records and reload 14 days of data
-  python mock_db_setup.py --clear --days 14
-
-  # Stream live mock batch data into the database every 5 seconds
-  python mock_db_setup.py --stream --interval 5
-
-  # Check database row counts and stats
-  python mock_db_setup.py --stats
+  # Export SQL setup & migration scripts matching config.yaml
+  python mock_db_setup.py --generate-sql
 """
     )
-    
+
     parser.add_argument("--config", default="config.yaml", help="Path to config.yaml (default: config.yaml)")
     parser.add_argument("--target", choices=["auto", "sqlite", "sqlserver"], default="auto", help="Database target engine (default: auto from config)")
     parser.add_argument("--sqlite", action="store_true", help="Force SQLite target database")
@@ -243,13 +252,14 @@ Examples:
     parser.add_argument("--start-date", help="Range start date in YYYY-MM-DD format")
     parser.add_argument("--end-date", help="Range end date in YYYY-MM-DD format")
     parser.add_argument("--clear", action="store_true", help="Clear existing batching_data records before populating")
-    parser.add_argument("--init-only", action="store_true", help="Only create tables and indexes without inserting mock data")
+    parser.add_argument("--init-only", action="store_true", help="Only create/synchronize tables and indexes without inserting mock data")
+    parser.add_argument("--drop-removed", action="store_true", help="Physically drop database columns that were removed from config.yaml")
+    parser.add_argument("--generate-sql", action="store_true", help="Generate SQLite & SQL Server DDL/migration scripts from config.yaml")
     parser.add_argument("--stream", action="store_true", help="Continuously insert live mock batches at intervals")
     parser.add_argument("--interval", type=int, default=10, help="Interval in seconds for live stream mode (default: 10)")
     parser.add_argument("--stats", action="store_true", help="Display current table statistics and record counts")
 
     args = parser.parse_args()
-
     config = load_config(args.config)
 
     target_engine = args.target
@@ -257,6 +267,18 @@ Examples:
         target_engine = "sqlite"
     elif args.sqlserver:
         target_engine = "sqlserver"
+
+    if args.generate_sql:
+        db = DatabaseClient(config)
+        tsql_path = "sample_db_migration_sqlserver.sql"
+        sqlite_path = "sample_db_migration_sqlite.sql"
+        with open(tsql_path, "w", encoding="utf-8") as f:
+            f.write(db.generate_sql_script(dialect="sqlserver", include_sample_data=True))
+        with open(sqlite_path, "w", encoding="utf-8") as f:
+            f.write(db.generate_sql_script(dialect="sqlite", include_sample_data=True))
+        print(f"✓ Generated SQL Server script: {tsql_path}")
+        print(f"✓ Generated SQLite script:     {sqlite_path}")
+        return
 
     if args.stats:
         db = DatabaseClient(config)
@@ -278,8 +300,8 @@ Examples:
         elif target_engine == "sqlserver":
             db.use_sqlite = False
             db.fallback = False
-        db.init_schema()
-        print("✓ Tables and indexes initialized successfully.")
+        db.init_schema(drop_removed=args.drop_removed)
+        print("✓ Tables, columns, and indexes synchronized successfully.")
         return
 
     if args.stream:
@@ -296,8 +318,10 @@ Examples:
         specific_date=args.date,
         start_date=start_d,
         end_date=end_d,
-        clear=args.clear
+        clear=args.clear,
+        drop_removed=args.drop_removed,
     )
+
 
 if __name__ == "__main__":
     main()

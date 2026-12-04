@@ -28,6 +28,44 @@ def _clean_str(val, default=""):
     return s.strip() or default
 
 
+def resolve_active_tag_mappings(config: dict) -> dict:
+    """
+    Resolves active `{db_field: opc_tag}` mappings dynamically from `config['columns']`
+    and `config['opc']['tag_mappings']`.
+    - Supports `opc_tag` defined directly inside a `columns` item OR in `opc.tag_mappings`.
+    - If `config['columns']` is defined, only active columns present in `config['columns']`
+      (plus `batch_no` if mapped) are polled and written, so deleting a column from `columns`
+      automatically excludes it from OPC collection.
+    """
+    if not isinstance(config, dict):
+        return {}
+    opc_cfg = config.get("opc", {}) or {}
+    raw_mappings = opc_cfg.get("tag_mappings", {}) or {}
+    raw_cols = config.get("columns")
+
+    if not raw_cols:
+        return dict(raw_mappings)
+
+    resolved = {}
+    for col in raw_cols:
+        if not isinstance(col, dict) or not col.get("db_field"):
+            continue
+        field = str(col["db_field"]).strip()
+        col_type = str(col.get("type", "float")).strip().lower()
+        if col_type == "datetime":
+            continue
+        direct_tag = col.get("opc_tag")
+        mapped_tag = direct_tag if (direct_tag and str(direct_tag).strip()) else raw_mappings.get(field)
+        if mapped_tag and str(mapped_tag).strip():
+            resolved[field] = str(mapped_tag).strip()
+
+    # Keep batch_no mapping if batch_no_change trigger mode is active even if hidden from report columns
+    if "batch_no" not in resolved and raw_mappings.get("batch_no"):
+        resolved["batch_no"] = str(raw_mappings["batch_no"]).strip()
+
+    return resolved
+
+
 class OPCClient:
     """
     Dual-protocol OPC Client supporting both:
@@ -1212,28 +1250,59 @@ try { $opc.Disconnect() } catch {}
                 self.sim_tags_cache[t] = False
 
     def _generate_simulated_tags(self, trigger_high=False):
-        """Generates realistic random values for simulated ABB drive tags."""
-        mappings = self.opc_config.get("tag_mappings", {})
+        """
+        Generates realistic random values dynamically for all configured columns / OPC tags.
+        Supports optional `sim_min` / `sim_max` on any column in `config['columns']`.
+        """
+        mappings = resolve_active_tag_mappings(self.config)
         trigger_tags = self._get_configured_trigger_tags()
 
-        sim_vals = {
-            mappings.get("batch_no", "ABB_Drive.BatchNo"): self.sim_batch_no,
-            mappings.get("empty_val_1", "ABB_Drive.EmptyVal1"): 0.00,
-            mappings.get("wst_bqt_h_1", "ABB_Drive.WstBqtH1"): round(random.uniform(695.0, 706.0), 2),
-            mappings.get("qtz", "ABB_Drive.Qtz"): round(random.uniform(240.0, 280.0), 2),
-            mappings.get("wst_bqt_h_2", "ABB_Drive.WstBqtH2"): 0.00,
-            mappings.get("empty_val_2", "ABB_Drive.EmptyVal2"): 0.00,
-            mappings.get("an_coal", "ABB_Drive.AnCoal"): 0.00,
-            mappings.get("wst_bqt_h_3", "ABB_Drive.WstBqtH3"): round(random.uniform(1390.0, 1415.0), 2),
-            mappings.get("harfer_cok", "ABB_Drive.HarferCok"): round(random.choice([
-                random.uniform(280.0, 295.0),
-                random.uniform(280.0, 295.0),
-                random.uniform(130.0, 150.0),
-                random.uniform(400.0, 450.0)
-            ]), 2),
-            mappings.get("wst_bqt_l", "ABB_Drive.WstBqtL"): round(random.uniform(645.0, 660.0), 2),
-            mappings.get("wst_fbl", "ABB_Drive.WstFbl"): round(random.uniform(245.0, 260.0), 2),
+        col_meta = {}
+        for col in (self.config.get("columns") or []):
+            if isinstance(col, dict) and col.get("db_field"):
+                col_meta[str(col["db_field"]).strip()] = col
+
+        preset_ranges = {
+            "empty_val_1": (0.0, 0.0),
+            "wst_bqt_h_1": (695.0, 706.0),
+            "qtz": (240.0, 280.0),
+            "wst_bqt_h_2": (0.0, 0.0),
+            "empty_val_2": (0.0, 0.0),
+            "an_coal": (0.0, 0.0),
+            "wst_bqt_h_3": (1390.0, 1415.0),
+            "wst_bqt_l": (645.0, 660.0),
+            "wst_fbl": (245.0, 260.0),
         }
+
+        sim_vals = {}
+        for field, tag_name in mappings.items():
+            meta = col_meta.get(field, {})
+            ctype = str(meta.get("type", "float")).strip().lower()
+
+            if field == "batch_no":
+                sim_vals[tag_name] = self.sim_batch_no
+            elif "sim_min" in meta and "sim_max" in meta:
+                lo, hi = float(meta["sim_min"]), float(meta["sim_max"])
+                sim_vals[tag_name] = int(random.uniform(lo, hi)) if ctype == "int" else round(random.uniform(lo, hi), 2)
+            elif field == "harfer_cok":
+                sim_vals[tag_name] = round(random.choice([
+                    random.uniform(280.0, 295.0),
+                    random.uniform(280.0, 295.0),
+                    random.uniform(130.0, 150.0),
+                    random.uniform(400.0, 450.0),
+                ]), 2)
+            elif field in preset_ranges:
+                lo, hi = preset_ranges[field]
+                sim_vals[tag_name] = 0.00 if lo == hi else round(random.uniform(lo, hi), 2)
+            elif ctype == "int":
+                sim_vals[tag_name] = random.randint(10, 100)
+            elif ctype == "string":
+                sim_vals[tag_name] = f"VAL_{self.sim_batch_no}"
+            elif "empty" in field.lower():
+                sim_vals[tag_name] = 0.00
+            else:
+                # Any newly added float column gets realistic simulated weight values automatically
+                sim_vals[tag_name] = round(random.uniform(100.0, 500.0), 2)
 
         for t in trigger_tags:
             sim_vals[t] = False

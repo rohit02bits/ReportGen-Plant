@@ -26,6 +26,18 @@ CREATE TABLE IF NOT EXISTS batching_data (
 CREATE INDEX IF NOT EXISTS IX_batching_data_batching_time 
 ON batching_data (batching_time ASC);
 
+-- ============================================================================
+-- 2b. Adding or Deleting Columns Dynamically (SQLite 3.35+)
+--     Note: Running the Python app (`python main.py --init-db`) automatically
+--     adds new columns from config.yaml, and `--init-db --drop-removed` drops
+--     deleted columns. To run manually in sqlite3:
+-- ============================================================================
+-- Example: Add a new column configured in config.yaml:
+-- ALTER TABLE batching_data ADD COLUMN dolomite REAL DEFAULT 0.00;
+--
+-- Example: Drop a column removed from config.yaml:
+-- ALTER TABLE batching_data DROP COLUMN empty_val_2;
+
 -- 3. Populate Sample Mock Data for May 15, 2026 (matching screenshot sample data)
 BEGIN TRANSACTION;
 

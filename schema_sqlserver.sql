@@ -33,6 +33,16 @@ BEGIN
 END
 GO
 
+-- 2b. Adding or Dropping Columns When Modifying config.yaml
+--     Tip: Run `python main.py --generate-sql` after editing config.yaml to auto-generate
+--     updated SQL Server & SQLite migration scripts, or see sample_db_alter_columns.sql.
+/*
+-- Add a new column safely:
+IF COL_LENGTH('dbo.batching_data', 'dolomite') IS NULL
+    ALTER TABLE [dbo].[batching_data] ADD [dolomite] [decimal](18, 2) NULL DEFAULT 0.00;
+GO
+*/
+
 -- 3. Populate Sample Mock Data for May 15, 2026 (matching the screenshot data)
 DELETE FROM [dbo].[batching_data] WHERE [batching_time] >= '2026-05-15 00:00:00' AND [batching_time] < '2026-05-16 00:00:00';
 GO

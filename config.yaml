@@ -10,6 +10,8 @@ database:
   trusted_connection: true  # Set to true to use Windows Authentication
   fallback_to_sqlite: true  # Fallback to SQLite if SQL Server connection fails
   sqlite_db_path: "mock_plant.db"
+  auto_sync_columns: true         # Automatically ADD any new columns from `columns` to the DB table
+  auto_drop_removed_columns: false # Set true (or run `--init-db --drop-removed`) to physically DROP columns deleted from `columns`
 
 # Report Output Settings
 reporting:
@@ -57,14 +59,18 @@ shifts:
     end_day_offset: 0
     description: "Daily report covers 12 AM of the previous day to 12 AM of the current day (24 hours)."
 
-# Column Mapping and Layout Configuration
-# - excel_col: The Excel column letter to write the data to.
-# - db_field: The name of the field returned by the SQL query.
-# - excel_header: The display header text in the Excel report.
+# Column Mapping and Layout Configuration (Single Source of Truth for Report, DB & UI)
+# To ADD a column: Add a new entry below (and optionally set `opc_tag` here or in `opc.tag_mappings`).
+# To DELETE a column: Remove or comment out its entry below.
+# - excel_col: The Excel column letter to write the data to (supports A..Z, AA, AB, etc.).
+# - db_field: The database column name in `batching_data`.
+# - excel_header: The display header text in the Excel report and Monitoring UI.
 # - type: Data type (int, float, datetime, string).
-# - format: Format string for values.
-# - sum_summary: If true, calculates and prints a sum row at the bottom.
-# - avg_summary: If true, calculates and prints an average row at the bottom.
+# - format: Excel number/date format string for values.
+# - width: (Optional) Custom Excel column width.
+# - opc_tag: (Optional) Direct PLC OPC tag path for this column (overrides opc.tag_mappings).
+# - sum_summary: If true, calculates and prints a TOTAL (=SUM) row at the bottom.
+# - avg_summary: If true, calculates and prints an AVERAGE (=AVERAGE) row at the bottom.
 columns:
   - excel_col: "B"
     db_field: "batch_no"

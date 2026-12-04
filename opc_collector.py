@@ -1,8 +1,8 @@
 import logging
 import time
 from datetime import datetime
-from db_client import DatabaseClient
-from opc_client import OPCClient
+from db_client import DatabaseClient, get_configured_columns
+from opc_client import OPCClient, resolve_active_tag_mappings
 from monitor_ui import get_status_tracker
 
 logger = logging.getLogger("ReportGenerator.OPCCollector")
@@ -19,7 +19,7 @@ class OPCCollector:
         self.trigger_tag = self.opc_config.get("trigger_tag", "BatchCompleted")
         self.trigger_tags = self._load_trigger_tags()
         
-        self.tag_mappings = self.opc_config.get("tag_mappings", {})
+        self.tag_mappings = resolve_active_tag_mappings(config)
         
         # Internal state
         self.last_batch_no = None

@@ -88,7 +88,9 @@ Examples:
     parser.add_argument("--collect-opc", action="store_true", help="Start the continuous OPC DA data collection service")
     parser.add_argument("--opc-sim", action="store_true", help="Force OPC DA client into simulation/mock mode")
     parser.add_argument("--ui", action="store_true", help="Launch the Desktop Operator Status & Communication Monitoring UI")
-    parser.add_argument("--init-db", action="store_true", help="Initialize database schema, tables, and indexes")
+    parser.add_argument("--init-db", action="store_true", help="Initialize and synchronize database schema, columns, and indexes")
+    parser.add_argument("--drop-removed", action="store_true", help="Use with --init-db to physically drop DB columns deleted from config.yaml")
+    parser.add_argument("--generate-sql", action="store_true", help="Generate SQL Server & SQLite setup/migration scripts matching config.yaml")
     parser.add_argument("--mock-data", action="store_true", help="Generate and insert mock plant batch data into the connected database")
     parser.add_argument("--mock-days", type=int, default=7, help="Number of past days for mock data generation (default: 7)")
     parser.add_argument("--sqlite", action="store_true", help="Force local SQLite database mode (mock_plant.db)")
@@ -133,12 +135,24 @@ Examples:
     scheduler = Scheduler(config)
 
     # Route execution based on CLI args
-    if args.init_db:
+    if args.generate_sql:
         from db_client import DatabaseClient
         db = DatabaseClient(config)
-        logger.info("Initializing database tables and schema...")
-        db.init_schema()
-        logger.info("Database tables initialized successfully.")
+        tsql_path = os.path.join(base_dir, "sample_db_migration_sqlserver.sql")
+        sqlite_path = os.path.join(base_dir, "sample_db_migration_sqlite.sql")
+        with open(tsql_path, "w", encoding="utf-8") as f:
+            f.write(db.generate_sql_script(dialect="sqlserver", include_sample_data=True))
+        with open(sqlite_path, "w", encoding="utf-8") as f:
+            f.write(db.generate_sql_script(dialect="sqlite", include_sample_data=True))
+        logger.info(f"Generated SQL Server script: {tsql_path}")
+        logger.info(f"Generated SQLite script: {sqlite_path}")
+
+    elif args.init_db:
+        from db_client import DatabaseClient
+        db = DatabaseClient(config)
+        logger.info("Initializing and synchronizing database tables and columns...")
+        db.init_schema(drop_removed=args.drop_removed)
+        logger.info("Database tables and columns synchronized successfully.")
 
     elif args.mock_data:
         from mock_db_setup import setup_and_populate_db

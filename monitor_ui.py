@@ -227,6 +227,7 @@ class OperatorMonitorUI:
 
         self.db_client = DatabaseClient(config)
         self.scheduler = Scheduler(config)
+        self.display_columns = self.db_client.get_report_columns()
 
         # Managed background worker threads
         self.opc_collector = None
@@ -281,22 +282,25 @@ class OperatorMonitorUI:
                 message=f"Connected to {engine} ({target}) — {stats.get('count', 0)} total records",
             )
 
-            # Fetch latest 12 rows for the live table
+            # Fetch latest 12 rows dynamically matching configured columns in config.yaml
+            self.display_columns = self.db_client.get_report_columns()
+            col_fields = [c["db_field"] for c in self.display_columns]
+            ts_col = self.db_client.get_timestamp_column()
             conn = self.db_client.get_connection()
             try:
                 table_name = "batching_data" if self.db_client.use_sqlite else "[dbo].[batching_data]"
                 cursor = conn.cursor()
                 if self.db_client.use_sqlite:
+                    select_cols = ", ".join(col_fields)
+                    order_clause = f"{ts_col} DESC, batch_no DESC" if "batch_no" in col_fields else f"{ts_col} DESC"
                     cursor.execute(
-                        f"SELECT batch_no, batching_time, wst_bqt_h_1, qtz, wst_bqt_h_2, an_coal, "
-                        f"wst_bqt_h_3, harfer_cok, wst_bqt_l, wst_fbl "
-                        f"FROM {table_name} ORDER BY batching_time DESC, batch_no DESC LIMIT 12"
+                        f"SELECT {select_cols} FROM {table_name} ORDER BY {order_clause} LIMIT 12"
                     )
                 else:
+                    select_cols = ", ".join(f"[{f}]" for f in col_fields)
+                    order_clause = f"[{ts_col}] DESC, [batch_no] DESC" if "batch_no" in col_fields else f"[{ts_col}] DESC"
                     cursor.execute(
-                        f"SELECT TOP 12 batch_no, batching_time, wst_bqt_h_1, qtz, wst_bqt_h_2, an_coal, "
-                        f"wst_bqt_h_3, harfer_cok, wst_bqt_l, wst_fbl "
-                        f"FROM {table_name} ORDER BY batching_time DESC, batch_no DESC"
+                        f"SELECT TOP 12 {select_cols} FROM {table_name} ORDER BY {order_clause}"
                     )
                 recent_rows = cursor.fetchall()
             finally:
@@ -617,26 +621,13 @@ class OperatorMonitorUI:
             font=("Helvetica", 10, "bold"),
         )
 
-        cols = (
-            "batch_no", "batching_time", "wst_bqt_h_1", "qtz", "wst_bqt_h_2",
-            "an_coal", "wst_bqt_h_3", "harfer_cok", "wst_bqt_l", "wst_fbl"
-        )
-        headers = {
-            "batch_no": "BATCH NO.",
-            "batching_time": "BATCHING TIME",
-            "wst_bqt_h_1": "WST BQT H (1)",
-            "qtz": "QTZ",
-            "wst_bqt_h_2": "WST BQT H (2)",
-            "an_coal": "AN COAL",
-            "wst_bqt_h_3": "WST BQT H (3)",
-            "harfer_cok": "HARFER COK",
-            "wst_bqt_l": "WST BQT L",
-            "wst_fbl": "WST FBL",
-        }
+        cols = tuple(c["db_field"] for c in self.display_columns)
         self.tree = ttk.Treeview(table_card, columns=cols, show="headings", height=7, style="Batch.Treeview")
-        for col_id in cols:
-            self.tree.heading(col_id, text=headers[col_id])
-            width = 145 if col_id == "batching_time" else 95
+        for col_def in self.display_columns:
+            col_id = col_def["db_field"]
+            hdr_txt = col_def.get("excel_header", col_id.upper())
+            self.tree.heading(col_id, text=hdr_txt)
+            width = 145 if col_def.get("type") == "datetime" else 95
             self.tree.column(col_id, width=width, anchor="center")
         self.tree.pack(fill="both", expand=True)
 
@@ -850,15 +841,11 @@ class OperatorMonitorUI:
         else:
             self.overall_badge.configure(bg=c["amber_bg"], fg=c["amber_fg"], text="● SYSTEM STANDBY / PARTIAL")
 
-        # 5. Update Recent Captured Database Rows Table
+        # 5. Update Recent Captured Database Rows Table Dynamically
         for item in self.tree.get_children():
             self.tree.delete(item)
         for row in recent_rows:
-            formatted = [
-                row[0],
-                row[1],
-                *[f"{float(v):.2f}" if v is not None else "0.00" for v in row[2:]]
-            ]
+            formatted = [self._format_ui_cell(col_def, val) for col_def, val in zip(self.display_columns, row)]
             self.tree.insert("", "end", values=formatted)
         self.table_summary_lbl.configure(text=f"Showing latest {len(recent_rows)} of {db.get('total_records', 0)} records")
 
@@ -875,17 +862,43 @@ class OperatorMonitorUI:
     # Built-in Web Dashboard Server (http://localhost:8050)
     # =========================================================================
 
+    @staticmethod
+    def _format_ui_cell(col_def: dict, val) -> str:
+        if val is None:
+            return "0.00" if col_def.get("type") == "float" else "-"
+        ctype = col_def.get("type", "float")
+        if ctype == "float":
+            try:
+                return f"{float(val):.2f}"
+            except (ValueError, TypeError):
+                return str(val)
+        if ctype == "int":
+            try:
+                return str(int(float(val)))
+            except (ValueError, TypeError):
+                return str(val)
+        return str(val)
+
     def get_web_payload(self):
         rows = self.probe_database_status()
         snap = self.tracker.reload_from_disk()
         with self.ui_log_handler._lock:
             logs = [msg for _, msg in self.ui_log_handler.entries[-40:]]
+        col_headers = [
+            {
+                "field": c["db_field"],
+                "header": c.get("excel_header", c["db_field"].upper()),
+                "type": c.get("type", "float"),
+            }
+            for c in self.display_columns
+        ]
         formatted_rows = [
-            [r[0], r[1], *[f"{float(v):.2f}" if v is not None else "0.00" for v in r[2:]]]
+            [self._format_ui_cell(col_def, val) for col_def, val in zip(self.display_columns, r)]
             for r in rows
         ]
         return {
             "status": snap,
+            "columns": col_headers,
             "recent_rows": formatted_rows,
             "logs": logs,
             "server_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -1086,11 +1099,7 @@ WEB_DASHBOARD_HTML = """<!DOCTYPE html>
     </div>
     <table>
       <thead>
-        <tr>
-          <th>BATCH NO.</th><th>BATCHING TIME</th><th>WST BQT H (1)</th><th>QTZ</th>
-          <th>WST BQT H (2)</th><th>AN COAL</th><th>WST BQT H (3)</th><th>HARFER COK</th>
-          <th>WST BQT L</th><th>WST FBL</th>
-        </tr>
+        <tr id="rows-head"></tr>
       </thead>
       <tbody id="rows-body"></tbody>
     </table>
@@ -1169,6 +1178,10 @@ async function refresh() {
       ov.className = 'badge b-amber'; ov.textContent = '● SYSTEM STANDBY';
     }
 
+    const thead = document.getElementById('rows-head');
+    if (data.columns && data.columns.length) {
+      thead.innerHTML = data.columns.map(col => '<th>' + col.header + '</th>').join('');
+    }
     const tbody = document.getElementById('rows-body');
     tbody.innerHTML = (data.recent_rows || []).map(row => '<tr>' + row.map(c => '<td>' + c + '</td>').join('') + '</tr>').join('');
     document.getElementById('tbl-count').textContent = 'Showing latest ' + (data.recent_rows || []).length + ' of ' + (db.total_records || 0) + ' records';

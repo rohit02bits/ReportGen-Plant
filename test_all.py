@@ -279,5 +279,125 @@ class TestPlantBatchingSystem(unittest.TestCase):
         self.assertIsInstance(rows, list)
         self.assertGreater(len(rows), 0)
 
+    def test_dynamic_column_addition_deletion_and_sql_generation(self):
+        """Test adding new columns (including past Excel col Z) and deleting columns purely via config."""
+        import copy
+        import openpyxl
+
+        dyn_db_path = "test_dynamic_cols.db"
+        if os.path.exists(dyn_db_path):
+            os.remove(dyn_db_path)
+
+        try:
+            # 1. Start with standard config and create initial table + 1 row
+            cfg_v1 = copy.deepcopy(self.config)
+            cfg_v1["database"]["engine"] = "sqlite"
+            cfg_v1["database"]["sqlite_db_path"] = dyn_db_path
+            db_v1 = DatabaseClient(cfg_v1)
+            db_v1.init_schema()
+            db_v1.insert_batching_data({
+                "batch_no": 1,
+                "batching_time": "2026-05-15 08:00:00",
+                "wst_bqt_h_1": 700.0,
+                "qtz": 250.0,
+            })
+
+            # 2. Modify config: DELETE `empty_val_1`, `empty_val_2`, `wst_fbl` and ADD `dolomite` (col Z) + `limestone` (col AB)
+            cfg_v2 = copy.deepcopy(cfg_v1)
+            cfg_v2["columns"] = [
+                c for c in cfg_v2["columns"]
+                if c["db_field"] not in ("empty_val_1", "empty_val_2", "wst_fbl")
+            ] + [
+                {
+                    "excel_col": "Z",
+                    "db_field": "dolomite",
+                    "excel_header": "DOLOMITE",
+                    "type": "float",
+                    "format": "0.00",
+                    "opc_tag": "Plant.Dolomite",
+                    "avg_summary": True,
+                    "sum_summary": True,
+                },
+                {
+                    "excel_col": "AB",
+                    "db_field": "limestone",
+                    "excel_header": "LIMESTONE",
+                    "type": "float",
+                    "format": "0.00",
+                    "opc_tag": "Plant.Limestone",
+                    "avg_summary": True,
+                },
+            ]
+
+            # Sync schema with drop_removed=True: adds dolomite & limestone, drops deleted columns
+            db_v2 = DatabaseClient(cfg_v2)
+            db_v2.init_schema(drop_removed=True)
+
+            conn = sqlite3.connect(dyn_db_path)
+            actual_cols = [r[1] for r in conn.execute("PRAGMA table_info(batching_data);").fetchall()]
+            conn.close()
+            self.assertIn("dolomite", actual_cols)
+            self.assertIn("limestone", actual_cols)
+            self.assertNotIn("empty_val_1", actual_cols)
+            self.assertNotIn("wst_fbl", actual_cols)
+
+            # 3. Verify OPC simulation & collector dynamically pick up added columns and ignore deleted ones
+            opc_sim = OPCClient(cfg_v2, force_simulation=True)
+            opc_sim.connect()
+            from opc_client import resolve_active_tag_mappings
+            active_map = resolve_active_tag_mappings(cfg_v2)
+            self.assertIn("dolomite", active_map)
+            self.assertEqual(active_map["dolomite"], "Plant.Dolomite")
+            self.assertNotIn("empty_val_1", active_map)
+            sim_reads = opc_sim.read_tags(list(active_map.values()))
+            self.assertIn("Plant.Dolomite", sim_reads)
+            opc_sim.disconnect()
+
+            # 4. Insert row with new columns and generate Excel report (verifying multi-letter col AB + AVERAGE & TOTAL rows)
+            db_v2.insert_batching_data({
+                "batch_no": 2,
+                "batching_time": "2026-05-15 09:00:00",
+                "wst_bqt_h_1": 705.0,
+                "qtz": 260.0,
+                "dolomite": 123.45,
+                "limestone": 321.10,
+            })
+            df = db_v2.get_batching_data(datetime(2026, 5, 15, 6, 0, 0), datetime(2026, 5, 15, 14, 0, 0))
+            self.assertIn("dolomite", df.columns)
+            self.assertIn("limestone", df.columns)
+            self.assertNotIn("empty_val_1", df.columns)
+
+            rep = ReportGenerator(cfg_v2)
+            xlsx_path = rep.generate_excel_report("Dynamic Shift", datetime(2026, 5, 15, 6, 0), datetime(2026, 5, 15, 14, 0), df)
+            wb = openpyxl.load_workbook(xlsx_path)
+            ws = wb.active
+            self.assertEqual(ws["Z5"].value, "DOLOMITE")
+            self.assertEqual(ws["AB5"].value, "LIMESTONE")
+            self.assertEqual(ws["D8"].value, "AVERAGE")
+            self.assertEqual(ws["D9"].value, "TOTAL")
+            self.assertTrue(str(ws["Z9"].value).startswith("=SUM("))
+            wb.close()
+
+            # 5. Verify generated SQLite & SQL Server DDL scripts include new columns and execute cleanly
+            tsql_script = db_v2.generate_sql_script(dialect="sqlserver", removed_columns=["empty_val_1"])
+            self.assertIn("[dolomite]", tsql_script)
+            self.assertIn("[limestone]", tsql_script)
+            self.assertIn("DROP COLUMN [empty_val_1]", tsql_script)
+
+            sqlite_script = db_v2.generate_sql_script(dialect="sqlite")
+            self.assertIn("dolomite REAL", sqlite_script)
+            script_test_db = "test_gen_script.db"
+            if os.path.exists(script_test_db):
+                os.remove(script_test_db)
+            c2 = sqlite3.connect(script_test_db)
+            c2.executescript(sqlite_script)
+            cnt = c2.execute("SELECT COUNT(*) FROM batching_data").fetchone()[0]
+            c2.close()
+            os.remove(script_test_db)
+            self.assertEqual(cnt, 5)
+        finally:
+            if os.path.exists(dyn_db_path):
+                os.remove(dyn_db_path)
+
 if __name__ == "__main__":
     unittest.main()

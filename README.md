@@ -6,14 +6,15 @@ This Python application generates daily, shift-wise reports from an SQL Server d
 
 ## Features
 
-- **Configurable Layout & Columns:** Excel columns, database fields, display headers, data formatting, and calculation summaries (Averages/Sums) are completely defined in a simple configuration file (`config.yaml`).
+- **Dynamic Config-Driven Columns & Auto-Migration:** Adding or removing columns in `config.yaml` automatically adapts the database schema (`ALTER TABLE ADD / DROP COLUMN`), OPC tag polling & simulation, Monitoring UI table, and Excel layout (including columns past `Z` like `AA`/`AB`, spacer columns, and `AVERAGE` / `TOTAL` summary formulas).
+- **Automated SQL Script Generator:** Run `python main.py --generate-sql` anytime to generate ready-to-run SQL Server (T-SQL) and SQLite schema + migration scripts matching your current `config.yaml`.
 - **Flexible Shift Windows:** Supports query offsets to generate reports spanning across calendar days (e.g., Shift C from 10 PM yesterday to 6 AM today).
 - **Dual Running Modes:**
-  1. **Continuous Daemon Mode:** Runs in the background and uses Python's internal timer scheduler.
-  2. **Windows Task Scheduler Mode (Recommended):** The CLI can be called by Task Scheduler using `--run-current` to run whichever shift report is due at that exact moment.
-- **OPC DA / OPC UA Live Data Acquisition:** Connects to ABB OPC DA servers (e.g., `ABB.AC800MC_OpcDaServer.3`, `ABB.DriveOPC`) or OPC UA servers, with rising-edge (`LOW → HIGH`) detection on configurable PLC `BOOL` trigger tags (`BatchCompleted` and `BinLevelFull`).
+  1. **Continuous Daemon / Windows Service Mode:** Runs in the background (`--service` or native Windows Service `PlantReportGenerator`).
+  2. **Windows Task Scheduler Mode (Recommended):** Call `--run-current` from Task Scheduler to run whichever shift report is due at that exact moment.
+- **OPC DA / OPC UA Live Data Acquisition:** Connects to ABB OPC DA servers (e.g., `ABB.AC800MC_OpcDaServer.3`, `ABB.DriveOPC`) with 64-bit/32-bit COM & WOW64 compatibility (`AddItems`/`SyncRead`), or OPC UA servers, with rising-edge (`LOW → HIGH`) detection on configurable PLC `BOOL` trigger tags (`BatchCompleted` and `BinLevelFull`).
 - **Operator Desktop & Web Monitoring UI:** Real-time visual status dashboard (Native Desktop GUI window + Web UI at `http://localhost:8050`) displaying OPC Server communication, PLC BOOL trigger states, database connectivity & live data capturing, and report generation status.
-- **Offline Mocking:** Features a built-in SQLite fallback and a mock data generator (`mock_db_setup.py`) to verify Excel report formatting without an active SQL Server connection.
+- **Offline Mocking:** Features a built-in SQLite engine/fallback and mock data generator (`mock_db_setup.py`) to test end-to-end operation without an active SQL Server or PLC connection.
 
 ---
 
@@ -47,7 +48,7 @@ You can set up SQLite in three ways:
   sqlite3 mock_plant.db
   sqlite> .read schema.sql
   ```
-  [schema.sql](file:///Users/rohitkumar/IdeaProjects/ReportGen-Plant/schema.sql) is fully SQLite-compatible with table definitions, index, and sample data.
+  [schema.sql](schema.sql) is fully SQLite-compatible with table definitions, index, and sample data.
 
 - **Via Main CLI:**
   ```cmd
@@ -55,9 +56,17 @@ You can set up SQLite in three ways:
   python main.py --mock-data
   ```
 
-### 2. SQL Server Setup (Production / SSMS)
-- **Via SQL Script in SSMS:**
-  Open [schema_sqlserver.sql](file:///Users/rohitkumar/IdeaProjects/ReportGen-Plant/schema_sqlserver.sql) in SQL Server Management Studio (SSMS) against your database (e.g., `PlantDB`) and execute.
+### 2. SQL Server Setup & Column Migration Scripts (Production / SSMS)
+- **Initial Setup via SSMS:**
+  Open [schema_sqlserver.sql](schema_sqlserver.sql) in SQL Server Management Studio (SSMS) against your database (e.g., `PlantDB`) and execute.
+- **Adding / Dropping Columns on Existing DB via SSMS or `sqlcmd`:**
+  Use [sample_db_alter_columns.sql](sample_db_alter_columns.sql) for annotated, idempotent `ALTER TABLE ... ADD` and `DROP COLUMN` statements, or auto-generate updated SQL scripts directly from `config.yaml`:
+  ```cmd
+  python main.py --generate-sql
+  ```
+  This outputs:
+  - [sample_db_migration_sqlserver.sql](sample_db_migration_sqlserver.sql) (SQL Server / T-SQL)
+  - [sample_db_migration_sqlite.sql](sample_db_migration_sqlite.sql) (SQLite)
 - **Via Python Processor:**
   ```cmd
   python mock_db_setup.py --sqlserver --init-only
@@ -80,22 +89,45 @@ You can set up SQLite in three ways:
 
 ---
 
-## Testing Reports
+## Testing & Verification
 
-1. **Generate a Shift Report:**
+1. **Run the Automated Unit & Integration Test Suite:**
+   ```cmd
+   python -m unittest -v test_all.py
+   ```
+   Verifies SQLite schema compatibility, single & bulk DB operations, dynamic column addition/deletion (including multi-letter Excel columns like `AB` and `AVERAGE`/`TOTAL` formulas), SQL DDL script generation, OPC DA candidate resolution, dual PLC `BOOL` rising-edge triggers (`BatchCompleted` / `BinLevelFull`), and Monitoring UI telemetry.
+
+2. **Generate a Shift Report:**
    ```cmd
    python main.py --run-shift "Shift A" --date 2026-05-15
    ```
-   This queries the database for `2026-05-15 06:00:00` to `2026-05-15 14:00:00` and outputs the Excel report in `./reports`.
+   Queries the database for `2026-05-15 06:00:00` to `2026-05-15 14:00:00` and outputs the styled Excel report in `./reports`.
 
-2. **Interactive Windows Console Dashboard:**
-   Double-click [run_reporter.bat](file:///Users/rohitkumar/IdeaProjects/ReportGen-Plant/run_reporter.bat) for an interactive menu to initialize databases, populate mock data, run shift reports, launch the Operator Status Monitoring UI, or start background services.
+3. **CLI Quick Reference (`main.py`):**
+
+   | Flag | Description |
+   | :--- | :--- |
+   | `--run-shift "Shift A"` | Generate report immediately for a named shift (`Shift A`, `Shift B`, `Shift C`, `Daily`) |
+   | `--date YYYY-MM-DD` | Override target report date (e.g., `--date 2026-05-15`) |
+   | `--run-current` | Auto-detect and run whichever shift report is currently due |
+   | `--service` | Run continuous background report scheduler (`--dry-run` to verify schedules) |
+   | `--collect-opc` | Start continuous OPC DA / OPC UA data collector (`--opc-sim` for simulation) |
+   | `--ui` | Launch Desktop Operator Monitoring UI + Web UI at `http://localhost:8050` |
+   | `--init-db` | Create/synchronize database table, configured columns, and index |
+   | `--drop-removed` | Use with `--init-db` to physically drop DB columns deleted from `config.yaml` |
+   | `--generate-sql` | Export SQL Server & SQLite setup/migration scripts matching `config.yaml` |
+   | `--mock-data` | Populate database with realistic mock batch data (`--mock-days 7`) |
+   | `--db-stats` | Display connected database engine, row count, batch range, and timestamps |
+   | `--sqlite` | Force SQLite database mode regardless of `config.yaml` engine |
+
+4. **Interactive Windows Console Dashboard:**
+   Double-click [run_reporter.bat](run_reporter.bat) for an interactive menu to initialize databases, populate mock data, run shift reports, launch the Operator Status Monitoring UI, or start background services.
 
 ---
 
 ## Operator Status & Communication Monitoring UI
 
-The application includes a visual **Operator Status & Communication Monitor** ([monitor_ui.py](file:///Users/rohitkumar/IdeaProjects/ReportGen-Plant/monitor_ui.py)) that runs both as a **Native Desktop Window (Tkinter)** and as a **Live Web Dashboard (`http://localhost:8050`)**.
+The application includes a visual **Operator Status & Communication Monitor** ([monitor_ui.py](monitor_ui.py)) that runs both as a **Native Desktop Window (Tkinter)** and as a **Live Web Dashboard (`http://localhost:8050`)**.
 
 ### 1. How to Launch the Monitoring UI
 
@@ -107,7 +139,7 @@ The application includes a visual **Operator Status & Communication Monitor** ([
   ```cmd
   python main.py --ui --opc-sim
   ```
-- **Via Windows Batch Menu ([run_reporter.bat](file:///Users/rohitkumar/IdeaProjects/ReportGen-Plant/run_reporter.bat)):**
+- **Via Windows Batch Menu ([run_reporter.bat](run_reporter.bat)):**
   Double-click `run_reporter.bat` and enter **`14`** (*Launch Operator Status Monitoring UI*).
 
 Once started:
@@ -181,7 +213,7 @@ curl http://localhost:8050/api/status
 
 ## PLC Rising-Edge BOOL Trigger Configuration (`config.yaml`)
 
-Under the `opc:` section of [config.yaml](file:///Users/rohitkumar/IdeaProjects/ReportGen-Plant/config.yaml#L168-L181), two configurable PLC `BOOL` trigger tags (`BatchCompleted` and `BinLevelFull`) control automatic database data capture:
+Under the `opc:` section of [config.yaml](config.yaml), two configurable PLC `BOOL` trigger tags (`BatchCompleted` and `BinLevelFull`) control automatic database data capture:
 
 ```yaml
 opc:
@@ -207,9 +239,12 @@ opc:
 
 Edit the [config.yaml](config.yaml) file to customize database connections, schedules, and columns:
 
-### 1. Database Connection
-- To use SQL Server: Set `fallback_to_sqlite: false`, and enter server name, database name, and credentials. Set `trusted_connection: true` to use Windows Authentication (recommended if running under an AD account).
-- To test locally with SQLite: Keep `fallback_to_sqlite: true`.
+### 1. Database Connection & Schema Sync
+- **SQL Server (Production):** Set `engine: "sqlserver"`, `fallback_to_sqlite: false`, and configure `server`, `database`, and `trusted_connection: true` (Windows Authentication) or SQL credentials (`username` / `password`). Automatically detects installed Microsoft ODBC Driver (`17`, `18`, etc.).
+- **SQLite (Local / Offline):** Set `engine: "sqlite"` and `sqlite_db_path: "mock_plant.db"` (or keep `fallback_to_sqlite: true`).
+- **Automatic Column Sync Flags:**
+  - `auto_sync_columns: true` *(default)*: Automatically runs `ALTER TABLE ... ADD` for any newly added columns in `config.yaml`.
+  - `auto_drop_removed_columns: false` *(default)*: Keep `false` to preserve historical DB columns when removing a column from `config.yaml`, or set `true` (or run `python main.py --init-db --drop-removed`) to physically drop removed columns.
 
 ### 2. Shift Windows and Trigger Timings
 The report schedules are configured under the `shifts` section. Every shift contains:
@@ -227,12 +262,46 @@ For example, **Shift C** (10 PM previous day to 6 AM current day) running at 6:0
   end_day_offset: 0
 ```
 
-### 3. Excel Column Mapping
-To map columns exactly:
-- `excel_col`: The target column letter (allows skipping columns to create blank spacer columns, e.g., using columns B, D, F, H... and leaving C, E, G... empty).
-- `db_field`: The database column name returned by the query.
-- `excel_header`: Header name written to Row 5.
-- `avg_summary: true`: If true, an `AVERAGE` row is automatically generated at the bottom.
+### 3. Dynamic Columns (Adding or Deleting Columns via `config.yaml`)
+
+The `columns:` list in [config.yaml](config.yaml) is the **single source of truth** for the database schema, OPC tag collection, Monitoring UI table, and Excel report layout:
+
+- `excel_col`: Target Excel column letter (supports `A`..`Z`, `AA`, `AB`, etc.; skipped letters automatically render as narrow spacer columns).
+- `db_field`: Database column name in `batching_data`.
+- `excel_header`: Display header written to Row 5 of the Excel report and shown in the Monitoring UI.
+- `type`: Data type (`int`, `float`, `datetime`, `string`).
+- `format`: Excel number/date format string (e.g., `"0.00"`, `"DD-MM-YY-HH:MM:SS"`).
+- `width`: *(Optional)* Custom Excel column width (defaults to `12` for `int`, `24` for `datetime`, `14` for `float`/`string`).
+- `opc_tag`: *(Optional)* Direct PLC OPC tag path for this column (or map it under `opc.tag_mappings`).
+- `sim_min` / `sim_max`: *(Optional)* Custom value range used by OPC simulation and mock data generators.
+- `avg_summary: true`: Automatically adds an `AVERAGE` formula row (`=AVERAGE(...)`) at the bottom of the report.
+- `sum_summary: true`: Automatically adds a `TOTAL` formula row (`=SUM(...)`) at the bottom of the report.
+
+#### How to Add a New Column
+1. Add a new item under `columns:` in `config.yaml`:
+   ```yaml
+   - excel_col: "Z"
+     db_field: "dolomite"
+     excel_header: "DOLOMITE"
+     type: "float"
+     format: "0.00"
+     opc_tag: "Applications.Application_1.AI8.Value"
+     avg_summary: true
+   ```
+2. With `auto_sync_columns: true` (default), the application automatically runs `ALTER TABLE ... ADD` on SQLite or SQL Server the next time it connects, or you can sync/generate SQL scripts explicitly:
+   ```cmd
+   python main.py --init-db
+   python main.py --generate-sql
+   ```
+
+#### How to Delete a Column
+1. Remove (or comment out) the column entry from `columns:` in `config.yaml`.
+2. Reports, queries, OPC polling, and the Monitoring UI immediately exclude the removed column.
+3. *(Optional)* To physically drop removed columns from the database table as well:
+   ```cmd
+   python main.py --init-db --drop-removed
+   ```
+   Or execute the sample migration script [sample_db_alter_columns.sql](sample_db_alter_columns.sql) in SSMS.
 
 ---
 
