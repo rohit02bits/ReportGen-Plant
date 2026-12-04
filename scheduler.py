@@ -77,7 +77,7 @@ class Scheduler:
                 )
             
             # Generate excel
-            filepath = self.report_gen.generate_excel_report(shift_def["name"], start_dt, end_dt, df)
+            filepath = self.report_gen.generate_excel_report(shift_def["name"], start_dt, end_dt, df, shift_def=shift_def)
             logger.info(f"Successfully generated report for '{shift_def['name']}': {filepath}")
             self.tracker.update_reporting(
                 state="SUCCESS",

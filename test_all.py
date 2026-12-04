@@ -25,6 +25,8 @@ class TestPlantBatchingSystem(unittest.TestCase):
         
         # Override output dir for testing reports
         cls.config["reporting"]["output_dir"] = "./test_reports"
+        cls.config["reporting"]["daily_output_dir"] = "./test_reports/daily"
+        cls.config["reporting"]["shift_output_dir"] = "./test_reports/shift_operator"
         
         # Remove existing test db and test reports if they exist
         if os.path.exists("test_plant.db"):
@@ -527,6 +529,38 @@ class TestPlantBatchingSystem(unittest.TestCase):
             ui2.stop_web_server()
             blocker1.close()
             blocker2.close()
+
+    def test_separate_configurable_daily_and_shift_report_folders(self):
+        """Verify Daily reports save to daily_output_dir and Shift Operator reports save to shift_output_dir."""
+        import copy
+
+        cfg = copy.deepcopy(self.config)
+        cfg["reporting"]["daily_output_dir"] = "./test_reports/custom_daily"
+        cfg["reporting"]["shift_output_dir"] = "./test_reports/custom_shift_operator"
+
+        df = pd.DataFrame([{
+            "batch_no": 1,
+            "batching_time": "2026-05-15 08:00:00",
+            "empty_val_1": 0.0,
+            "wst_bqt_h_1": 700.0,
+            "qtz": 250.0,
+            "wst_bqt_h_2": 0.0,
+            "empty_val_2": 0.0,
+            "an_coal": 0.0,
+            "wst_bqt_h_3": 1400.0,
+            "harfer_cok": 290.0,
+            "wst_bqt_l": 650.0,
+            "wst_fbl": 250.0,
+        }])
+
+        rep = ReportGenerator(cfg)
+        daily_path = rep.generate_excel_report("Daily", datetime(2026, 5, 15, 0, 0), datetime(2026, 5, 16, 0, 0), df)
+        shift_path = rep.generate_excel_report("Shift A", datetime(2026, 5, 15, 6, 0), datetime(2026, 5, 15, 14, 0), df)
+
+        self.assertTrue(os.path.exists(daily_path))
+        self.assertTrue(os.path.exists(shift_path))
+        self.assertEqual(os.path.basename(os.path.dirname(daily_path)), "custom_daily")
+        self.assertEqual(os.path.basename(os.path.dirname(shift_path)), "custom_shift_operator")
 
 if __name__ == "__main__":
     unittest.main()

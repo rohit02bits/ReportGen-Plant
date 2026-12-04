@@ -15,7 +15,9 @@ database:
 
 # Report Output Settings
 reporting:
-  output_dir: "./reports"
+  output_dir: "./reports"                       # Base/fallback reports directory
+  daily_output_dir: "./reports/daily"           # Output folder for Daily reports (relative or absolute path)
+  shift_output_dir: "./reports/shift_operator"  # Output folder for Shift Operator reports (Shift A, Shift B, Shift C)
   template_title: "BATCHING REPORT (SHIFT WISE)"
   excel_gridlines: true
   header_row: 5

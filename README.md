@@ -250,7 +250,16 @@ Edit the [config.yaml](config.yaml) file to customize database connections, sche
   - `auto_sync_columns: true` *(default)*: Automatically runs `ALTER TABLE ... ADD` for any newly added columns in `config.yaml`.
   - `auto_drop_removed_columns: false` *(default)*: Keep `false` to preserve historical DB columns when removing a column from `config.yaml`, or set `true` (or run `python main.py --init-db --drop-removed`) to physically drop removed columns.
 
-### 2. Shift Windows and Trigger Timings
+### 2. Report Output Folders & Shift Windows
+Daily reports and Shift Operator reports are written to separate configurable folders under `reporting:` in `config.yaml`:
+```yaml
+reporting:
+  output_dir: "./reports"
+  daily_output_dir: "./reports/daily"           # Daily reports folder (relative or absolute path)
+  shift_output_dir: "./reports/shift_operator"  # Shift Operator reports folder (Shift A, Shift B, Shift C)
+```
+*(You can also set an optional `output_dir` inside any individual shift under `shifts:` to override the destination folder for that specific shift.)*
+
 The report schedules are configured under the `shifts` section. Every shift contains:
 - `run_time`: Trigger time (HH:MM) when the report runs.
 - `start_time` / `end_time`: Start and end times of the shift.

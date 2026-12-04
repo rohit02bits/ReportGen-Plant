@@ -15,22 +15,57 @@ class ReportGenerator:
     def __init__(self, config):
         self.config = config or {}
         self.reporting_config = self.config.get("reporting", {})
-        output_dir_raw = self.reporting_config.get("output_dir", "./reports")
-        if not os.path.isabs(output_dir_raw):
-            base_dir = os.path.dirname(sys.executable) if getattr(sys, 'frozen', False) else os.path.dirname(os.path.abspath(__file__))
-            self.output_dir = os.path.join(base_dir, output_dir_raw)
-        else:
-            self.output_dir = output_dir_raw
+        self.base_dir = os.path.dirname(sys.executable) if getattr(sys, 'frozen', False) else os.path.dirname(os.path.abspath(__file__))
+
+        self.output_dir = self._resolve_path(self.reporting_config.get("output_dir", "./reports"))
+        daily_raw = self.reporting_config.get("daily_output_dir")
+        shift_raw = self.reporting_config.get("shift_output_dir")
+        self.daily_output_dir = self._resolve_path(daily_raw) if daily_raw else os.path.join(self.output_dir, "daily")
+        self.shift_output_dir = self._resolve_path(shift_raw) if shift_raw else os.path.join(self.output_dir, "shift_operator")
 
         self.template_title = self.reporting_config.get("template_title", "BATCHING REPORT (SHIFT WISE)")
         self.header_row_idx = self.reporting_config.get("header_row", 5)
         self.data_start_row = self.reporting_config.get("data_start_row", 6)
 
-        if not os.path.exists(self.output_dir):
-            os.makedirs(self.output_dir, exist_ok=True)
-            logger.info(f"Created output directory: {self.output_dir}")
+        for directory in (self.output_dir, self.daily_output_dir, self.shift_output_dir):
+            if not os.path.exists(directory):
+                os.makedirs(directory, exist_ok=True)
+                logger.info(f"Created output directory: {directory}")
 
-    def generate_excel_report(self, shift_name: str, start_dt: datetime, end_dt: datetime, df: pd.DataFrame):
+    def _resolve_path(self, raw_path: str) -> str:
+        """Resolves a relative or absolute directory path, repairing YAML Windows backslash escapes."""
+        clean = str(raw_path or "./reports").strip()
+        clean = clean.replace("\u2029", "\\P").replace("\u2028", "\\L").replace("\u0085", "\\N")
+        for ch in ("\ufeff", "\u200b", "\r", "\n", "\t"):
+            clean = clean.replace(ch, "")
+        if not os.path.isabs(clean):
+            return os.path.normpath(os.path.join(self.base_dir, clean))
+        return os.path.normpath(clean)
+
+    def resolve_output_dir(self, shift_name: str, shift_def: dict = None) -> str:
+        """
+        Determines the target output directory for a report:
+        1. Per-shift `output_dir` override in `config['shifts']` (if specified)
+        2. `reporting.daily_output_dir` for Daily reports
+        3. `reporting.shift_output_dir` for Shift Operator reports (Shift A, Shift B, Shift C, etc.)
+        """
+        if shift_def is None:
+            for s in (self.config.get("shifts") or []):
+                if str(s.get("name", "")).strip().lower() == str(shift_name or "").strip().lower():
+                    shift_def = s
+                    break
+
+        if isinstance(shift_def, dict) and shift_def.get("output_dir"):
+            target_dir = self._resolve_path(shift_def["output_dir"])
+        else:
+            report_type = str((shift_def or {}).get("report_type", "")).strip().lower()
+            is_daily = (report_type == "daily") or ("daily" in str(shift_name or "").strip().lower())
+            target_dir = self.daily_output_dir if is_daily else self.shift_output_dir
+
+        os.makedirs(target_dir, exist_ok=True)
+        return target_dir
+
+    def generate_excel_report(self, shift_name: str, start_dt: datetime, end_dt: datetime, df: pd.DataFrame, shift_def: dict = None):
         """
         Generates and styles the Excel report dynamically from `config['columns']`.
         Adding or removing columns in `config.yaml` automatically adjusts headers,
@@ -246,7 +281,8 @@ class ReportGenerator:
         date_stamp = start_dt.strftime("%Y%m%d")
         safe_shift_name = shift_name.replace(" ", "_")
         filename = f"BatchingReport_{safe_shift_name}_{date_stamp}.xlsx"
-        filepath = os.path.join(self.output_dir, filename)
+        target_dir = self.resolve_output_dir(shift_name, shift_def=shift_def)
+        filepath = os.path.join(target_dir, filename)
 
         wb.save(filepath)
         logger.info(f"Report generated successfully: {filepath}")
