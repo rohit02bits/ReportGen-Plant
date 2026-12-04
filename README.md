@@ -131,7 +131,11 @@ The application includes a visual **Operator Status & Communication Monitor** ([
 
 ### 1. How to Launch the Monitoring UI
 
-- **Live Production Mode (OPC DA / OPC UA + Database + Report Scheduler):**
+- **Standalone Windows Executable (After Building / Deploying):**
+  - Double-click **`ReportGeneratorUI.exe`** (dedicated windowed GUI executable, no console window), **or**
+  - Double-click **`launch_ui.bat`** (or **`ReportGenerator.exe`**), **or**
+  - Run from Command Prompt: `ReportGenerator.exe --ui` (add `--opc-sim` for simulation or `--web-only` for browser-only mode).
+- **Live Production Mode via Python (OPC DA / OPC UA + Database + Report Scheduler):**
   ```cmd
   python main.py --ui
   ```
@@ -143,9 +147,9 @@ The application includes a visual **Operator Status & Communication Monitor** ([
   Double-click `run_reporter.bat` and enter **`14`** (*Launch Operator Status Monitoring UI*).
 
 Once started:
-- **Native Desktop Window:** Opens automatically on the operator PC desktop.
-- **Web Browser Dashboard:** Open **http://localhost:8050** in any browser (Chrome, Edge, Safari).
-- **Live JSON Telemetry API:** Available at **http://localhost:8050/api/status**.
+- **Native Desktop Window:** Opens automatically on the operator PC desktop (showing the active Web UI URL on the toolbar button).
+- **Web Browser Dashboard:** Open **http://localhost:8050** in any browser (Chrome, Edge, Safari). If port `8050` is already in use, the server automatically selects the next available port (`8051`, `8052`, ...) and logs/displays the active URL.
+- **Live JSON Telemetry API:** Available at **http://localhost:8050/api/status** (or the auto-selected port).
 
 ---
 
@@ -337,7 +341,10 @@ Either download the **ReportGenerator-Windows-Deployment** artifact from the lat
 pip install -r requirements.txt
 python package.py
 ```
-This creates `dist\ReportGenerator.exe` and `dist\ReportGeneratorService.exe`.
+This builds all standalone executables and stages all deployment assets (`config.yaml`, `launch_ui.bat`, `run_reporter.bat`, SQL scripts) directly into the `dist\` directory:
+- `dist\ReportGeneratorUI.exe` — Dedicated Desktop Operator Monitoring UI (windowed GUI + embedded Web UI at `http://localhost:8050`).
+- `dist\ReportGenerator.exe` — CLI & UI executable (supports all CLI flags, and launches the Monitoring UI when double-clicked without arguments).
+- `dist\ReportGeneratorService.exe` — Native Windows Service executable.
 
 #### 2. Install
 1. Copy `ReportGeneratorService.exe`, `config.yaml`, `install_service.bat` and `uninstall_service.bat` into one folder at its final location, e.g. `C:\PlantApplications\ReportGenerator`.

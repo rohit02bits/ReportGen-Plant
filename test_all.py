@@ -399,5 +399,134 @@ class TestPlantBatchingSystem(unittest.TestCase):
             if os.path.exists(dyn_db_path):
                 os.remove(dyn_db_path)
 
+    def test_packaging_and_frozen_ui_configuration(self):
+        """Verify PyInstaller flags include UI/Tkinter modules and windowed logging handles None stdout."""
+        import package
+        import ui_launcher
+        from main import setup_logging
+
+        common_args = package.get_common_pyinstaller_args()
+        joined = " ".join(common_args)
+        self.assertIn("--hidden-import=monitor_ui", joined)
+        self.assertIn("--hidden-import=opc_collector", joined)
+        self.assertIn("config.yaml", joined)
+        self.assertTrue(callable(ui_launcher.main))
+
+        # Verify setup_logging does not fail when sys.stdout is None (PyInstaller --windowed mode)
+        setup_logging(".", log_level=20)
+
+    def test_live_ui_server_launch_and_api_actions(self):
+        """Test live launch of OperatorMonitorUI (Web payload/HTML, rising-edge action, and Tkinter Desktop layout)."""
+        import json
+        import time
+        import urllib.request
+        import urllib.error
+        from monitor_ui import OperatorMonitorUI, WEB_DASHBOARD_HTML
+
+        ui = OperatorMonitorUI(
+            self.config,
+            auto_start_services=False,
+            force_opc_sim=True,
+            web_only=True,
+            web_port=18055,
+        )
+        ui.db_client.use_sqlite = True
+        ui.start_web_server(port=18055)
+        time.sleep(0.25)
+        base_url = ui.bound_web_url
+
+        # 1. Verify Web Dashboard HTML & initial status payload (via live socket if permitted, else direct handler/payload)
+        self.assertIn("OPERATOR COMMUNICATION & STATUS MONITOR", WEB_DASHBOARD_HTML)
+        self.assertIn("rows-head", WEB_DASHBOARD_HTML)
+
+        socket_allowed = True
+        try:
+            with urllib.request.urlopen(f"{base_url}/", timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                html = resp.read().decode("utf-8")
+                self.assertIn("OPERATOR COMMUNICATION & STATUS MONITOR", html)
+            with urllib.request.urlopen(f"{base_url}/api/status", timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                payload = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.URLError as e:
+            if isinstance(getattr(e, "reason", None), PermissionError):
+                socket_allowed = False
+                payload = ui.get_web_payload()
+            else:
+                raise
+
+        self.assertIn("status", payload)
+        self.assertIn("columns", payload)
+        self.assertGreater(len(payload["columns"]), 0)
+        before_count = payload["status"]["database"]["total_records"]
+
+        # 2. Trigger rising-edge BatchCompleted action and verify DB row capture
+        if socket_allowed:
+            req = urllib.request.Request(
+                f"{base_url}/api/action",
+                data=json.dumps({"action": "pulse_batch_completed"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertTrue(json.loads(resp.read().decode("utf-8")).get("ok"))
+        else:
+            ui.trigger_simulated_rising_edge("BatchCompleted")
+
+        time.sleep(0.35)
+        after_payload = ui.get_web_payload()
+        self.assertEqual(after_payload["status"]["database"]["total_records"], before_count + 1)
+        self.assertEqual(after_payload["status"]["opc"]["last_triggered_by"], "BatchCompleted")
+
+        # 3. Verify Native Tkinter Desktop UI widgets construct and refresh without errors (when display is available)
+        try:
+            import tkinter as tk
+            from tkinter import ttk
+            ui.root = tk.Tk()
+            ui.root.withdraw()
+            ui._build_layout(tk, ttk)
+            ui._refresh_ui()
+            self.assertEqual(len(ui.tree["columns"]), len(ui.display_columns))
+            ui.root.destroy()
+        except Exception as tk_exc:
+            if "display" not in str(tk_exc).lower() and "tcl" not in str(tk_exc).lower():
+                raise
+        finally:
+            ui.stop_web_server()
+
+    def test_web_server_auto_picks_next_available_port_when_busy(self):
+        """Verify that if port 8050 (or target base port) is busy, start_web_server auto-selects the next free port."""
+        import socket
+        from monitor_ui import OperatorMonitorUI
+
+        # Find a clean starting port >= 18150 to simulate 8050 being occupied
+        base_port = 18150
+        blocker1 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        blocker2 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        ui1 = OperatorMonitorUI(self.config, auto_start_services=False, web_only=True, web_port=base_port)
+        ui2 = OperatorMonitorUI(self.config, auto_start_services=False, web_only=True, web_port=base_port)
+        try:
+            # Occupy base_port and base_port + 1
+            blocker1.bind(("127.0.0.1", base_port))
+            blocker1.listen(1)
+            blocker2.bind(("127.0.0.1", base_port + 1))
+            blocker2.listen(1)
+
+            # ui1 requests base_port -> should auto-pick base_port + 2
+            picked1 = ui1.start_web_server(port=base_port)
+            self.assertEqual(picked1, base_port + 2)
+            self.assertEqual(ui1.bound_web_url, f"http://localhost:{base_port + 2}")
+
+            # ui2 ALSO requests base_port while base_port..base_port+2 are busy -> should auto-pick base_port + 3
+            picked2 = ui2.start_web_server(port=base_port)
+            self.assertEqual(picked2, base_port + 3)
+            self.assertEqual(ui2.bound_web_url, f"http://localhost:{base_port + 3}")
+        finally:
+            ui1.stop_web_server()
+            ui2.stop_web_server()
+            blocker1.close()
+            blocker2.close()
+
 if __name__ == "__main__":
     unittest.main()

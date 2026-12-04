@@ -9,7 +9,7 @@ on:
 
 jobs:
   build:
-    name: Build Standalone Windows Executable
+    name: Build Standalone Windows Executable & Operator UI
     runs-on: windows-latest
 
     steps:
@@ -27,20 +27,33 @@ jobs:
         python -m pip install --upgrade pip
         pip install -r requirements.txt
 
-    - name: Build Executable with PyInstaller
+    - name: Build Executables with PyInstaller
       run: |
         python package.py
 
+    - name: Verify Built Executables
+      shell: cmd
+      run: |
+        if not exist dist\ReportGenerator.exe exit /b 1
+        if not exist dist\ReportGeneratorUI.exe exit /b 1
+        if not exist dist\ReportGeneratorService.exe exit /b 1
+        dist\ReportGenerator.exe --help
+
     - name: Prepare Deployment Package
+      shell: cmd
       run: |
         mkdir deploy
         copy dist\ReportGenerator.exe deploy\
+        copy dist\ReportGeneratorUI.exe deploy\
         copy dist\ReportGeneratorService.exe deploy\
+        copy launch_ui.bat deploy\
         copy install_service.bat deploy\
         copy uninstall_service.bat deploy\
         copy config.yaml deploy\
         copy run_reporter.bat deploy\
         copy schema.sql deploy\
+        copy schema_sqlserver.sql deploy\
+        copy sample_db_alter_columns.sql deploy\
         copy README.md deploy\
 
     - name: Upload Deployment Artifacts

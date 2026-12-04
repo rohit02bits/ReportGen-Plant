@@ -1,10 +1,17 @@
 import os
 import sys
+import shutil
 import yaml
 import argparse
 import logging
 from datetime import datetime, date
 from scheduler import Scheduler
+import db_client  # noqa: F401 - ensure PyInstaller bundles core modules
+import report_generator  # noqa: F401
+import opc_client  # noqa: F401
+import opc_collector  # noqa: F401
+import mock_db_setup  # noqa: F401
+import monitor_ui  # noqa: F401
 
 def get_base_path():
     """
@@ -17,40 +24,57 @@ def get_base_path():
 
 def setup_logging(base_dir, log_level=logging.INFO):
     """
-    Configures logging to both console and a rotating log file.
-    The log file rolls over after 50 MB (keeps 5 backup logs).
+    Configures logging to both console (if available) and a rotating log file.
+    Safe for PyInstaller --windowed / --noconsole executables where sys.stdout is None.
     """
     from logging.handlers import RotatingFileHandler
     log_dir = os.path.join(base_dir, "logs")
-    # Create logs directory if it doesn't exist
     os.makedirs(log_dir, exist_ok=True)
-    
+
+    # Redirect None streams in windowed PyInstaller builds so print()/http.server never crash
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
     log_format = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
     date_format = "%Y-%m-%d %H:%M:%S"
-    
-    # Configure root logger
+
+    handlers = [
+        RotatingFileHandler(
+            os.path.join(log_dir, "reporter.log"),
+            maxBytes=50 * 1024 * 1024,
+            backupCount=5,
+            encoding="utf-8"
+        )
+    ]
+    if sys.stdout and getattr(sys.stdout, "name", "") != os.devnull:
+        handlers.insert(0, logging.StreamHandler(sys.stdout))
+
     logging.basicConfig(
         level=log_level,
         format=log_format,
         datefmt=date_format,
-        handlers=[
-            logging.StreamHandler(sys.stdout),
-            RotatingFileHandler(
-                os.path.join(log_dir, "reporter.log"),
-                maxBytes=50 * 1024 * 1024,
-                backupCount=5,
-                encoding="utf-8"
-            )
-        ]
+        handlers=handlers,
     )
 
 def load_config(config_path):
     """
     Loads configuration from a YAML file.
+    If running as a PyInstaller executable and config.yaml is missing next to the .exe,
+    copies the bundled default config.yaml alongside the executable automatically.
     """
     if not os.path.exists(config_path):
-        print(f"Error: Configuration file '{config_path}' not found.", file=sys.stderr)
-        sys.exit(1)
+        meipass = getattr(sys, "_MEIPASS", None)
+        bundled_cfg = os.path.join(meipass, "config.yaml") if meipass else None
+        if bundled_cfg and os.path.exists(bundled_cfg):
+            try:
+                shutil.copy2(bundled_cfg, config_path)
+            except Exception:
+                config_path = bundled_cfg
+        else:
+            print(f"Error: Configuration file '{config_path}' not found.", file=sys.stderr)
+            sys.exit(1)
         
     try:
         with open(config_path, "r", encoding="utf-8") as f:
@@ -88,6 +112,8 @@ Examples:
     parser.add_argument("--collect-opc", action="store_true", help="Start the continuous OPC DA data collection service")
     parser.add_argument("--opc-sim", action="store_true", help="Force OPC DA client into simulation/mock mode")
     parser.add_argument("--ui", action="store_true", help="Launch the Desktop Operator Status & Communication Monitoring UI")
+    parser.add_argument("--web-only", action="store_true", help="Use with --ui to open only the Web Browser Dashboard (http://localhost:8050)")
+    parser.add_argument("--port", type=int, default=8050, help="Port for the Operator Web Monitoring UI (default: 8050)")
     parser.add_argument("--init-db", action="store_true", help="Initialize and synchronize database schema, columns, and indexes")
     parser.add_argument("--drop-removed", action="store_true", help="Use with --init-db to physically drop DB columns deleted from config.yaml")
     parser.add_argument("--generate-sql", action="store_true", help="Generate SQL Server & SQLite setup/migration scripts matching config.yaml")
@@ -194,10 +220,16 @@ Examples:
     elif args.service:
         scheduler.start_service_mode(dry_run=args.dry_run)
 
-    elif args.ui:
+    elif args.ui or (getattr(sys, "frozen", False) and len(sys.argv) == 1):
         from monitor_ui import launch_operator_ui
         logger.info("Launching Desktop Operator Monitoring UI...")
-        launch_operator_ui(config, auto_start_services=True, force_opc_sim=args.opc_sim)
+        launch_operator_ui(
+            config,
+            auto_start_services=True,
+            force_opc_sim=args.opc_sim,
+            web_only=args.web_only,
+            web_port=args.port,
+        )
 
     elif args.collect_opc:
         from opc_collector import OPCCollector

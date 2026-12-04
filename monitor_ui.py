@@ -2,13 +2,36 @@ import os
 import sys
 import json
 import time
+import socket
 import logging
 import threading
 import subprocess
+import webbrowser
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from datetime import datetime, date
 
 logger = logging.getLogger("ReportGenerator.MonitorUI")
+
+
+def _configure_frozen_tcl_tk():
+    """Ensures TCL_LIBRARY and TK_LIBRARY point to bundled Tcl/Tk data inside a PyInstaller executable."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if not meipass or not os.path.isdir(meipass):
+        return
+    tcl_candidates = ["_tcl_data", "tcl", os.path.join("tcl", "tcl8.6"), "tcl8.6"]
+    tk_candidates = ["_tk_data", "tk", os.path.join("tk", "tk8.6"), "tk8.6"]
+    if not os.environ.get("TCL_LIBRARY"):
+        for rel in tcl_candidates:
+            cand = os.path.join(meipass, rel)
+            if os.path.exists(os.path.join(cand, "init.tcl")):
+                os.environ["TCL_LIBRARY"] = cand
+                break
+    if not os.environ.get("TK_LIBRARY"):
+        for rel in tk_candidates:
+            cand = os.path.join(meipass, rel)
+            if os.path.exists(os.path.join(cand, "tk.tcl")):
+                os.environ["TK_LIBRARY"] = cand
+                break
 
 
 class SystemStatusTracker:
@@ -216,10 +239,16 @@ class OperatorMonitorUI:
         "btn_slate": "#334155",
     }
 
-    def __init__(self, config, auto_start_services=True, force_opc_sim=False):
+    def __init__(self, config, auto_start_services=True, force_opc_sim=False, web_only=False, web_port=8050):
         self.config = config
         self.auto_start_services = auto_start_services
         self.force_opc_sim = force_opc_sim
+        self.web_only = web_only
+        self.web_port = int(web_port or 8050)
+        self.bound_web_port = self.web_port
+        self.bound_web_url = f"http://localhost:{self.web_port}"
+        self.httpd = None
+        self._stop_all = threading.Event()
         self.tracker = get_status_tracker()
 
         from db_client import DatabaseClient
@@ -439,32 +468,70 @@ class OperatorMonitorUI:
     # =========================================================================
 
     def launch(self):
-        import tkinter as tk
-        from tkinter import ttk
-
-        self.root = tk.Tk()
-        self.root.title("Plant Batching System — Operator Communication & Status Monitor")
-        self.root.geometry("1280x820")
-        self.root.minsize(1100, 720)
-        self.root.configure(bg=self.COLORS["bg"])
-
-        self._build_layout(tk, ttk)
-
-        # Initial probe
+        # 1. Start database probe, Web UI server (http://localhost:8050), and background services first
+        #    so monitoring is always live even if launched headless or without Tcl/Tk.
         self.probe_database_status()
-        self.start_web_server(port=8050)
+        self.start_web_server(port=self.web_port)
 
         if self.auto_start_services:
             self.start_scheduler_service()
             if self.config.get("opc", {}).get("enabled", True):
                 self.start_opc_collector(simulation=self.force_opc_sim)
 
-        self._schedule_ui_refresh()
-        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
-        self.root.mainloop()
+        if self.web_only:
+            logger.info(f"Running in Web-Only UI mode at {self.bound_web_url}")
+            self._open_browser_dashboard()
+            self._wait_forever_headless()
+            return
+
+        # 2. Launch Native Desktop Window (Tkinter), falling back to Browser UI if Tcl/Tk is unavailable
+        try:
+            _configure_frozen_tcl_tk()
+            import tkinter as tk
+            from tkinter import ttk
+
+            self.root = tk.Tk()
+            self.root.title("Plant Batching System — Operator Communication & Status Monitor")
+            self.root.geometry("1280x820")
+            self.root.minsize(1100, 720)
+            self.root.configure(bg=self.COLORS["bg"])
+
+            self._build_layout(tk, ttk)
+            self._schedule_ui_refresh()
+            self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+            self.root.mainloop()
+        except Exception as tk_err:
+            logger.warning(
+                f"Native Tkinter window could not be opened ({tk_err}). "
+                f"Opening Operator Web Dashboard in browser at {self.bound_web_url} instead."
+            )
+            self._open_browser_dashboard()
+            self._wait_forever_headless()
+
+    def _open_browser_dashboard(self):
+        time.sleep(0.4)
+        try:
+            webbrowser.open(self.bound_web_url)
+        except Exception as e:
+            logger.warning(f"Could not auto-launch browser for {self.bound_web_url}: {e}")
+
+    def _wait_forever_headless(self):
+        logger.info(f"Operator Monitoring Dashboard active at {self.bound_web_url}. Press Ctrl+C to stop.")
+        try:
+            while not self._stop_all.is_set():
+                self.probe_database_status()
+                self._stop_all.wait(5.0)
+        except KeyboardInterrupt:
+            logger.info("Operator Monitoring UI stopped by user.")
+        finally:
+            self.stop_web_server()
+            self.stop_opc_collector()
+            self.stop_scheduler_service()
 
     def _on_close(self):
+        self._stop_all.set()
         try:
+            self.stop_web_server()
             self.stop_opc_collector()
             self.stop_scheduler_service()
         except Exception:
@@ -560,6 +627,11 @@ class OperatorMonitorUI:
             toolbar, text="Open Reports Folder", command=self.open_reports_folder,
             bg=c["btn_slate"], fg="white", relief="flat", padx=10, pady=4, font=("Helvetica", 9, "bold")
         ).pack(side="right", padx=3)
+        self.web_ui_btn = tk.Button(
+            toolbar, text=f"Open Web UI ({self.bound_web_url})", command=self._open_browser_dashboard,
+            bg=c["btn_primary"], fg="white", relief="flat", padx=10, pady=4, font=("Helvetica", 9, "bold")
+        )
+        self.web_ui_btn.pack(side="right", padx=3)
 
         # 3. Three Core Visual Status Indication Cards
         cards_frame = tk.Frame(self.root, bg=c["bg"])
@@ -901,11 +973,29 @@ class OperatorMonitorUI:
             "columns": col_headers,
             "recent_rows": formatted_rows,
             "logs": logs,
+            "web_url": self.bound_web_url,
             "server_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
 
-    def start_web_server(self, port=8050):
+    def stop_web_server(self):
+        if self.httpd is not None:
+            try:
+                self.httpd.shutdown()
+                self.httpd.server_close()
+            except Exception:
+                pass
+            finally:
+                self.httpd = None
+
+    def start_web_server(self, port=8050, max_scan=100):
+        """
+        Starts the Operator Web Monitoring HTTP server starting at `port` (default 8050).
+        If `port` is busy, automatically scans sequentially (`8051`, `8052`, ...) until an
+        available port is found (falling back to an OS-assigned port if the scan range is full).
+        """
+        self.stop_web_server()
         ui_ref = self
+        start_port = int(port or 8050)
 
         class DashboardHandler(BaseHTTPRequestHandler):
             def log_message(self, format, *args):
@@ -953,20 +1043,55 @@ class OperatorMonitorUI:
                 self.end_headers()
                 self.wfile.write(resp)
 
-        class ReusableHTTPServer(HTTPServer):
-            allow_reuse_address = True
+        class ExclusiveHTTPServer(HTTPServer):
+            # On Windows, SO_REUSEADDR allows duplicate binding to an already-busy port;
+            # disable it and enable SO_EXCLUSIVEADDRUSE so busy ports are reliably detected.
+            allow_reuse_address = (sys.platform != "win32")
 
-        def _serve():
-            for candidate_port in (port, 8051, 8052):
-                try:
-                    httpd = ReusableHTTPServer(("127.0.0.1", candidate_port), DashboardHandler)
-                    logger.info(f"Operator Web Monitoring UI listening at http://localhost:{candidate_port}")
-                    httpd.serve_forever()
-                    break
-                except Exception as e:
-                    logger.warning(f"Could not bind Web UI port {candidate_port}: {e}")
+            def server_bind(self):
+                if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                    self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                super().server_bind()
 
-        threading.Thread(target=_serve, name="WebDashboardServer", daemon=True).start()
+        candidate_ports = list(range(start_port, min(start_port + max(1, int(max_scan)), 65536))) + [0]
+        bound_server = None
+
+        for candidate_port in candidate_ports:
+            try:
+                bound_server = ExclusiveHTTPServer(("127.0.0.1", candidate_port), DashboardHandler)
+                break
+            except OSError as e:
+                logger.debug(f"Web UI port {candidate_port} is busy ({e}); trying next available port...")
+
+        if bound_server is None:
+            logger.error(f"Could not bind Operator Web Monitoring UI starting from port {start_port}.")
+            return None
+
+        actual_port = int(bound_server.server_address[1])
+        self.httpd = bound_server
+        self.bound_web_port = actual_port
+        self.bound_web_url = f"http://localhost:{actual_port}"
+
+        if hasattr(self, "web_ui_btn"):
+            try:
+                self.web_ui_btn.configure(text=f"Open Web UI ({self.bound_web_url})")
+            except Exception:
+                pass
+
+        if actual_port != start_port:
+            logger.warning(
+                f"Port {start_port} is busy; automatically selected next available port {actual_port} "
+                f"-> {self.bound_web_url}"
+            )
+        else:
+            logger.info(f"Operator Web Monitoring UI listening at {self.bound_web_url}")
+
+        threading.Thread(
+            target=bound_server.serve_forever,
+            name=f"WebDashboardServer-{actual_port}",
+            daemon=True,
+        ).start()
+        return actual_port
 
 
 WEB_DASHBOARD_HTML = """<!DOCTYPE html>
@@ -1199,6 +1324,12 @@ refresh();
 """
 
 
-def launch_operator_ui(config, auto_start_services=True, force_opc_sim=False):
-    ui = OperatorMonitorUI(config, auto_start_services=auto_start_services, force_opc_sim=force_opc_sim)
+def launch_operator_ui(config, auto_start_services=True, force_opc_sim=False, web_only=False, web_port=8050):
+    ui = OperatorMonitorUI(
+        config,
+        auto_start_services=auto_start_services,
+        force_opc_sim=force_opc_sim,
+        web_only=web_only,
+        web_port=web_port,
+    )
     ui.launch()

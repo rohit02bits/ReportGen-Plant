@@ -3,9 +3,12 @@ title Plant Batching Report Generator
 cls
 
 :: Auto-detect runner (compiled executable vs. Python script)
+cd /d "%~dp0"
 set RUNNER=python main.py
+set IS_EXE=0
 if exist ReportGenerator.exe (
     set RUNNER=ReportGenerator.exe
+    set IS_EXE=1
 )
 
 :menu
@@ -102,28 +105,28 @@ goto menu
 :mock_sqlite
 echo.
 echo Initializing SQLite database and loading mock records...
-python mock_db_setup.py --sqlite
+%RUNNER% --sqlite --mock-data
 pause
 goto menu
 
 :init_sqlserver
 echo.
 echo Initializing SQL Server tables and indexes (PlantDB)...
-python mock_db_setup.py --sqlserver --init-only
+%RUNNER% --init-db
 pause
 goto menu
 
 :mock_sqlserver
 echo.
 echo Populating SQL Server with realistic mock plant data...
-python mock_db_setup.py --sqlserver --days 7
+%RUNNER% --mock-data --mock-days 7
 pause
 goto menu
 
 :db_status
 echo.
 echo Checking database connection and table record counts...
-python mock_db_setup.py --stats
+%RUNNER% --db-stats
 pause
 goto menu
 
@@ -157,7 +160,11 @@ goto menu
 :monitor_ui
 echo.
 echo Launching Desktop Operator Status Monitoring UI...
-%RUNNER% --ui
+if exist ReportGeneratorUI.exe (
+    start "" ReportGeneratorUI.exe
+) else (
+    %RUNNER% --ui
+)
 pause
 goto menu
 
